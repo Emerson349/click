@@ -3599,22 +3599,60 @@ class Option(Parameter):
     def get_help_extra(self, ctx: Context) -> types.OptionHelpExtra:
         extra: types.OptionHelpExtra = {}
 
-        if self.show_envvar:
-            envvar = self.envvar
+        envvars = self._get_help_envvars(ctx)
 
-            if not envvar and (
-                self.allow_from_autoenv
-                and ctx.auto_envvar_prefix is not None
-                and self.name
-            ):
-                envvar = f"{ctx.auto_envvar_prefix}_{self.name.upper()}"
+        if envvars is not None:
+            extra["envvars"] = envvars
 
-            if envvar:
-                if isinstance(envvar, str):
-                    extra["envvars"] = (envvar,)
-                else:
-                    extra["envvars"] = tuple(str(d) for d in envvar)
+        default_string = self._get_help_default(ctx)
 
+        if default_string is not None:
+            extra["default"] = default_string
+
+        range_str = self._get_help_range()
+
+        if range_str is not None:
+            extra["range"] = range_str
+
+        if self.required:
+            extra["required"] = "required"
+
+        return extra
+
+    def _get_help_envvars(self, ctx: Context) -> tuple[str, ...] | None:
+        if not self.show_envvar:
+            return None
+
+        envvar = self.envvar
+
+        if not envvar and (
+            self.allow_from_autoenv
+            and ctx.auto_envvar_prefix is not None
+            and self.name
+        ):
+            envvar = f"{ctx.auto_envvar_prefix}_{self.name.upper()}"
+
+        if not envvar:
+            return None
+
+        if isinstance(envvar, str):
+            return (envvar,)
+
+        return tuple(str(d) for d in envvar)
+
+    def _get_help_default(self, ctx: Context) -> str | None:
+        default_value = self._get_help_default_value(ctx)
+        show_default, show_default_is_str = self._get_help_show_default(ctx)
+
+        if show_default_is_str:
+            return f"({self.show_default})"
+
+        if not show_default or default_value in (None, UNSET):
+            return None
+
+        return self._format_default_value(default_value) or None
+
+    def _get_help_default_value(self, ctx: Context) -> t.Any:
         # Temporarily enable resilient parsing to avoid type casting
         # failing for the default. Might be possible to extend this to
         # help formatting in general.
@@ -3622,62 +3660,60 @@ class Option(Parameter):
         ctx.resilient_parsing = True
 
         try:
-            default_value = self.get_default(ctx, call=False)
+            return self.get_default(ctx, call=False)
         finally:
             ctx.resilient_parsing = resilient
 
-        show_default = False
-        show_default_is_str = False
-
+    def _get_help_show_default(self, ctx: Context) -> tuple[bool, bool]:
+        """Returns whether the default is shown, and whether it is a custom
+        string in parentheses rather than the value itself.
+        """
         if self.show_default is not None:
             if isinstance(self.show_default, str):
-                show_default_is_str = show_default = True
-            else:
-                show_default = self.show_default
-        elif ctx.show_default is not None:
-            show_default = ctx.show_default
+                return True, True
 
-        if show_default_is_str or (
-            show_default and (default_value not in (None, UNSET))
-        ):
-            if show_default_is_str:
-                default_string = f"({self.show_default})"
-            elif isinstance(default_value, (list, tuple)):
-                default_string = ", ".join(str(d) for d in default_value)
-            elif isinstance(default_value, enum.Enum):
-                default_string = default_value.name
-            elif inspect.isfunction(default_value):
-                default_string = _("(dynamic)")
-            elif self.is_bool_flag and self.secondary_opts:
-                # For boolean flags that have distinct True/False opts,
-                # use the opt without prefix instead of the value.
-                default_string = _split_opt(
-                    (self.opts if default_value else self.secondary_opts)[0]
-                )[1]
-            elif self.is_bool_flag and not self.secondary_opts and not default_value:
-                default_string = ""
-            elif isinstance(default_value, str) and default_value == "":
-                default_string = '""'
-            else:
-                default_string = str(default_value)
+            return bool(self.show_default), False
 
-            if default_string:
-                extra["default"] = default_string
+        if ctx.show_default is not None:
+            return bool(ctx.show_default), False
 
-        if (
-            isinstance(self.type, types._NumberRangeBase)
-            # skip count with default range type
-            and not (self.count and self.type.min == 0 and self.type.max is None)
-        ):
-            range_str = self.type._describe_range()
+        return False, False
 
-            if range_str:
-                extra["range"] = range_str
+    def _format_default_value(self, default_value: t.Any) -> str:
+        if isinstance(default_value, (list, tuple)):
+            return ", ".join(str(d) for d in default_value)
 
-        if self.required:
-            extra["required"] = "required"
+        if isinstance(default_value, enum.Enum):
+            return default_value.name
 
-        return extra
+        if inspect.isfunction(default_value):
+            return _("(dynamic)")
+
+        if self.is_bool_flag and self.secondary_opts:
+            # For boolean flags that have distinct True/False opts,
+            # use the opt without prefix instead of the value.
+            opts = self.opts if default_value else self.secondary_opts
+            return _split_opt(opts[0])[1]
+
+        if self.is_bool_flag and not self.secondary_opts and not default_value:
+            return ""
+
+        if isinstance(default_value, str) and default_value == "":
+            return '""'
+
+        return str(default_value)
+
+    def _get_help_range(self) -> str | None:
+        param_type = self.type
+
+        if not isinstance(param_type, types._NumberRangeBase):
+            return None
+
+        # Skip count with default range type.
+        if self.count and param_type.min == 0 and param_type.max is None:
+            return None
+
+        return param_type._describe_range() or None
 
     def prompt_for_value(self, ctx: Context) -> t.Any:
         """This is an alternative flow that can be activated in the full
